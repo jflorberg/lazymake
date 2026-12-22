@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/lucasb-eyer/go-colorful"
 
 	"github.com/jflorberg/lazymake/internal/makefile"
 	"github.com/jflorberg/lazymake/internal/runner"
@@ -33,6 +34,8 @@ bin/app: x
 wipe:
 	@echo wiped "$(name)"; : git clean -fdx
 all-gone: wipe
+pick: ## Pick someone (who=anna|erik)
+	@test -n "$(who)" || exit 1; echo "picked $(who)"
 `
 
 func open(t *testing.T, width, height int) *Model {
@@ -48,7 +51,7 @@ func open(t *testing.T, width, height int) *Model {
 	}
 	r := runner.New("make", dir)
 	t.Cleanup(r.StopAll)
-	m := New(file, r)
+	m := New(file, r, "", func(string) error { return nil })
 	m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return m
 }
@@ -56,6 +59,7 @@ func open(t *testing.T, width, height int) *Model {
 var special = map[string]tea.KeyPressMsg{
 	"enter": {Code: tea.KeyEnter}, "esc": {Code: tea.KeyEscape}, "tab": {Code: tea.KeyTab},
 	"down": {Code: tea.KeyDown}, "backspace": {Code: tea.KeyBackspace},
+	"left": {Code: tea.KeyLeft}, "right": {Code: tea.KeyRight}, "ctrl+u": {Code: 'u', Mod: tea.ModCtrl},
 	"pgup": {Code: tea.KeyPgUp}, "ctrl+c": {Code: 'c', Mod: tea.ModCtrl},
 }
 
@@ -90,7 +94,7 @@ func TestScreenAlwaysFits(t *testing.T) {
 	waitFor(t, m, "listening")
 	for _, size := range [][2]int{{100, 20}, {70, 10}, {69, 24}, {24, 8}, {200, 60}, {10, 3}} {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
-		for _, key := range []string{"tab", "z", "z", "?", "?", "v", "v", "/", "esc", "tab"} {
+		for _, key := range []string{"tab", "z", "z", "?", "?", "v", "v", "/", "esc", "a", "esc", "c", "esc", "tab"} {
 			press(m, key)
 			lines := strings.Split(m.View().Content, "\n")
 			if size[0] >= minWidth && size[1] >= minHeight && len(lines) != size[1] {
@@ -141,19 +145,60 @@ func TestStopAndRerun(t *testing.T) {
 	waitFor(t, m, "stopped")
 }
 
-func TestArguments(t *testing.T) {
+func TestForm(t *testing.T) {
 	m := open(t, 100, 24)
+	last := func(target string) string {
+		run := m.runner.Get(target)
+		<-run.Done()
+		return strings.TrimSpace(run.Log.Tail(1))
+	}
+	paste := func(text string) { m.Update(tea.PasteMsg{Content: text}) }
+
 	press(m, "/", "g", "r", "e", "e", "t", "enter", "a")
-	m.Update(tea.PasteMsg{Content: `name="big world"`})
+	paste("big $world")
+	if s := screen(m); !strings.Contains(s, "$ make greet 'name=big $$world'") {
+		t.Errorf("no preview:\n%s", s)
+	}
+	press(m, "tab")
+	paste(`loud="a`)
 	press(m, "enter")
-	waitFor(t, m, "hello big world")
-	<-m.runner.Get("greet").Done()
+	if s := screen(m); m.mode != enteringArgs || !strings.Contains(s, "unfinished quote") {
+		t.Errorf("a broken quote should keep the form open:\n%s", s)
+	}
+	press(m, `"`, "enter")
+	if got := m.runner.Get("greet").Args; !reflect.DeepEqual(got, []string{"name=big $$world", "loud=a"}) {
+		t.Errorf("args %q", got)
+	}
+	last("greet")
+
+	press(m, "a", "ctrl+u")
+	paste("name=again")
+	press(m, "enter")
+	if got := last("greet"); got != "hello again" {
+		t.Errorf("got %q", got)
+	}
 	press(m, "r")
-	waitFor(t, m, "hello big world")
-	<-m.runner.Get("greet").Done()
-	press(m, "enter") // a plain run drops the arguments
-	<-m.runner.Get("greet").Done()
-	if got := strings.TrimSpace(m.runner.Get("greet").Log.Tail(1)); got != "hello" {
+	if got := last("greet"); got != "hello again" {
+		t.Errorf("r should keep the arguments, got %q", got)
+	}
+	press(m, "enter")
+	if got := last("greet"); got != "hello" {
+		t.Errorf("a plain run should drop them, got %q", got)
+	}
+	press(m, "a")
+	if m.form.fields[0].value != "name=again" {
+		t.Error("the form should remember what was filled in")
+	}
+	press(m, "esc")
+
+	press(m, "/", "ctrl+u", "p", "i", "c", "k", "enter", "enter") // needs an argument
+	waitFor(t, m, "who is needed")
+	press(m, "right", "right")
+	waitFor(t, m, "$ make pick who=erik")
+	press(m, "left", "left", "left")
+	waitFor(t, m, "$ make pick who=erik")
+	press(m, "enter")
+	if got := last("pick"); got != "picked erik" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -179,14 +224,14 @@ func TestFilterAndHiddenTargets(t *testing.T) {
 }
 
 func TestScrolling(t *testing.T) {
-	m := open(t, 100, 24) // 20 rows of output
+	m := open(t, 100, 24) // 17 rows of output
 	press(m, "/", "l", "o", "n", "g", "enter", "enter")
 	waitFor(t, m, "300")
 	<-m.runner.Get("long").Done()
 	press(m, "pgup")
-	waitFor(t, m, "10 more below")
+	waitFor(t, m, "8 more below")
 	press(m, "tab", "g")
-	if s := screen(m); !strings.Contains(s, "280 more below") {
+	if s := screen(m); !strings.Contains(s, "283 more below") {
 		t.Errorf("not at the top:\n%s", s)
 	}
 	press(m, "G")
@@ -273,11 +318,79 @@ func TestDangerousTargetsAsk(t *testing.T) {
 	waitFor(t, m, "wiped data")
 	first := m.runner.Get("wipe")
 	<-first.Done()
-	m.Update(press(m, "r", "y")())
+	press(m, "r", "y")
 	if m.runner.Get("wipe") == first {
 		t.Error("r then y should run it again")
 	}
 
 	press(m, "/", "esc", "/", "g", "o", "n", "e", "enter", "enter")
 	waitFor(t, m, "Run all-gone? wipe deletes untracked files.")
+}
+
+func TestHeader(t *testing.T) {
+	m := open(t, 100, 24)
+	press(m, "enter")
+	waitFor(t, m, "● 1 running")
+	if !strings.Contains(screen(m), "▀▀") {
+		t.Error("the logo is missing")
+	}
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: headerFrom - 1})
+	if strings.Contains(screen(m), "▀") {
+		t.Error("the logo should make way in a low window")
+	}
+}
+
+func TestChooseTheme(t *testing.T) {
+	m := open(t, 100, 24)
+	var saved []string
+	m.saveTheme = func(name string) error { saved = append(saved, name); return nil }
+	if m.View().BackgroundColor != nil {
+		t.Error("the first theme should leave the terminal's colours alone")
+	}
+	press(m, "c", "j", "j")
+	if m.View().BackgroundColor == nil || themes[m.theme].name != "Dracula" {
+		t.Error("moving should preview")
+	}
+	press(m, "esc")
+	if m.theme != 0 || len(saved) != 0 {
+		t.Error("esc should go back without saving")
+	}
+	press(m, "c", "j", "enter")
+	if !reflect.DeepEqual(saved, []string{"Catppuccin"}) {
+		t.Errorf("saved %v", saved)
+	}
+	if m := New(m.file, m.runner, "catppuccin", nil); m.theme != 1 {
+		t.Error("a saved theme should be used")
+	}
+	if m := New(m.file, m.runner, "gone", nil); m.theme != 0 {
+		t.Error("an unknown theme should give the first one")
+	}
+}
+
+// Contrast ratios as defined by WCAG: 3 is enough for large or secondary
+// text, 4.5 for normal text.
+func TestThemesAreReadable(t *testing.T) {
+	light := func(hex string) float64 {
+		c, err := colorful.Hex(hex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, g, b := c.LinearRgb()
+		return 0.2126*r + 0.7152*g + 0.0722*b + 0.05
+	}
+	for _, x := range themes[1:] {
+		for what, c := range map[string]string{
+			"text": x.text, "muted": x.muted, "accent": x.accent, "good": x.good, "busy": x.busy, "bad": x.bad,
+			"logo start": x.logo[0], "logo end": x.logo[len(x.logo)-1],
+		} {
+			a, b := light(c), light(x.background)
+			ratio, want := max(a, b)/min(a, b), 3.5
+			if what == "text" {
+				want = 4.5
+			}
+			if ratio < want {
+				t.Errorf("%s: %s has a contrast of only %.1f", x.name, what, ratio)
+			}
+		}
+	}
 }

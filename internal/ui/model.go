@@ -27,6 +27,7 @@ const (
 	confirmingQuit
 	quitting
 	helping
+	choosingTheme
 )
 
 // Model is the Bubble Tea model for the whole program.
@@ -37,7 +38,6 @@ type Model struct {
 
 	width, height int
 	mode          mode
-	input         string // text being typed: a filter or arguments
 	filter        string
 	showAll       bool // also list targets that look like files
 	selected      string
@@ -48,9 +48,16 @@ type Model struct {
 	showInfo    bool // show the recipe even though there is output
 	infoTop     int
 	scrolls     map[string]scroll
-	args        map[string]string // last arguments typed per target
+	last        map[string][]string          // arguments of the latest run, per target
+	values      map[string]map[string]string // what was last filled in, per target
+	form        *form
 
 	pending func() tea.Cmd // what to do once a dangerous run is confirmed
+
+	s         styles
+	theme     int // position in themes
+	oldTheme  int // what to go back to when choosing is cancelled
+	saveTheme func(name string) error
 
 	message string
 }
@@ -73,12 +80,16 @@ type (
 	}
 )
 
-// New returns the model for a parsed Makefile.
-func New(file *makefile.File, r *runner.Runner) *Model {
+// New returns the model for a parsed Makefile. An unknown theme gives the
+// first one. saveTheme is called when the user has chosen another.
+func New(file *makefile.File, r *runner.Runner, themeName string, saveTheme func(name string) error) *Model {
 	m := &Model{
 		file: file, runner: r, stamps: stamps(file.Sources),
-		scrolls: map[string]scroll{}, args: map[string]string{},
+		scrolls: map[string]scroll{}, last: map[string][]string{},
+		values: map[string]map[string]string{}, saveTheme: saveTheme,
 	}
+	m.theme, _ = findTheme(themeName)
+	m.s = newStyles(themes[m.theme])
 	m.keepSelection()
 	return m
 }
@@ -119,8 +130,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.message = fmt.Sprintf("%s: %v", msg.target, msg.err)
 		}
 	case tea.PasteMsg:
-		if m.mode == filtering || m.mode == enteringArgs {
-			m.typed(msg.Content)
+		switch m.mode {
+		case filtering:
+			m.setFilter(m.filter + printable(msg.Content))
+		case enteringArgs:
+			m.form.fields[m.form.at].value += printable(msg.Content)
 		}
 	case tea.KeyPressMsg:
 		return m, m.key(msg)
@@ -131,8 +145,14 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	m.message = ""
 	switch m.mode {
-	case filtering, enteringArgs:
-		return m.inputKey(msg)
+	case filtering:
+		m.filterKey(msg)
+		return nil
+	case enteringArgs:
+		return m.formKey(msg)
+	case choosingTheme:
+		m.themeKey(msg)
+		return nil
 	case confirmingRun:
 		// Only y: enter is too easily pressed twice.
 		do := m.pending
@@ -200,7 +220,9 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 		m.keepSelection()
 		m.resize()
 	case "/":
-		m.mode, m.input = filtering, m.filter
+		m.mode = filtering
+	case "c":
+		m.mode, m.oldTheme = choosingTheme, m.theme
 	case "esc":
 		switch {
 		case m.zoom:
@@ -220,10 +242,11 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 
 // act handles the keys that do something to the selected target.
 func (m *Model) act(key string) tea.Cmd {
-	if m.selected == "" {
+	t := m.current()
+	if t == nil {
 		return nil
 	}
-	target := m.selected
+	target := t.Name
 	run := m.runner.Get(target)
 	active := run != nil && run.Active()
 	switch key {
@@ -233,23 +256,32 @@ func (m *Model) act(key string) tea.Cmd {
 			m.setFocus(true)
 			return nil
 		}
-		return m.confirm(func() tea.Cmd {
-			m.args[target] = ""
-			m.start(target)
+		if name := missing(t, nil); name != "" {
+			m.openForm()
+			m.message = name + " is needed"
 			return nil
-		})
-	case "a":
+		}
+		return m.launch(target, nil, false)
+	case "a", "t":
 		if active {
 			m.message = target + " is running; stop it with x first"
 			return nil
 		}
-		m.mode, m.input = enteringArgs, m.args[target]
+		if key == "a" {
+			m.openForm()
+			return nil
+		}
+		if name := missing(t, m.last[target]); name != "" {
+			m.openForm()
+			m.message = name + " is needed; ctrl+t runs in the terminal"
+			return nil
+		}
+		return m.launch(target, m.last[target], true)
 	case "r":
+		if !active {
+			return m.launch(target, m.last[target], false)
+		}
 		return m.confirm(func() tea.Cmd {
-			if run == nil {
-				m.start(target)
-				return nil
-			}
 			if s, _ := run.Status(); s == runner.Running {
 				run.Stop()
 			}
@@ -264,23 +296,22 @@ func (m *Model) act(key string) tea.Cmd {
 			return nil
 		}
 		run.Stop()
-	case "t":
-		if active {
-			m.message = target + " is running; stop it with x first"
-			return nil
-		}
-		args, err := splitArgs(m.args[target])
-		if err != nil {
-			m.message = err.Error()
-			return nil
-		}
-		return m.confirm(func() tea.Cmd {
-			return tea.Exec(&foreground{cmd: m.runner.Command(target, args)}, func(err error) tea.Msg {
-				return ranMsg{target, err}
-			})
-		})
 	}
 	return nil
+}
+
+// launch runs the selected target, in the background or in the real terminal.
+func (m *Model) launch(target string, args []string, terminal bool) tea.Cmd {
+	return m.confirm(func() tea.Cmd {
+		m.last[target] = args
+		if !terminal {
+			m.start(target)
+			return nil
+		}
+		return tea.Exec(&foreground{cmd: m.runner.Command(target, args)}, func(err error) tea.Msg {
+			return ranMsg{target, err}
+		})
+	})
 }
 
 // confirm does it at once, or asks first when the selected target is dangerous.
@@ -293,11 +324,7 @@ func (m *Model) confirm(do func() tea.Cmd) tea.Cmd {
 }
 
 func (m *Model) start(target string) {
-	args, err := splitArgs(m.args[target])
-	if err == nil {
-		_, err = m.runner.Start(target, args)
-	}
-	if err != nil {
+	if _, err := m.runner.Start(target, m.last[target]); err != nil {
 		m.message = fmt.Sprintf("%s: %v", target, err)
 		return
 	}
@@ -305,57 +332,72 @@ func (m *Model) start(target string) {
 	m.showInfo = false
 }
 
-func (m *Model) inputKey(msg tea.KeyPressMsg) tea.Cmd {
+func (m *Model) filterKey(msg tea.KeyPressMsg) {
 	switch msg.String() {
 	case "enter":
-		if m.mode == enteringArgs {
-			target := m.selected
-			m.args[target] = m.input
-			m.mode = browsing
-			return m.confirm(func() tea.Cmd {
-				m.start(target)
-				return nil
-			})
-		}
 		m.mode = browsing
 	case "esc", "ctrl+c":
-		if m.mode == filtering {
-			m.input = ""
-			m.typed("")
-		}
 		m.mode = browsing
-	case "backspace":
-		if r := []rune(m.input); len(r) > 0 {
-			m.input = string(r[:len(r)-1])
-		}
-		m.typed("")
-	case "ctrl+w":
-		kept := strings.TrimRight(m.input, " ")
-		m.input = kept[:strings.LastIndex(kept, " ")+1]
-		m.typed("")
-	case "ctrl+u":
-		m.input = ""
-		m.typed("")
-	case "up", "down":
-		if m.mode == filtering {
-			m.step(map[string]int{"up": -1, "down": 1}[msg.String()])
-		}
+		m.setFilter("")
+	case "up":
+		m.step(-1)
+	case "down":
+		m.step(1)
 	default:
-		m.typed(msg.Text)
+		m.setFilter(edit(m.filter, msg))
 	}
-	return nil
 }
 
-func (m *Model) typed(text string) {
-	m.input += strings.Map(func(r rune) rune {
+func (m *Model) setFilter(text string) {
+	m.filter = text
+	m.keepSelection()
+}
+
+// edit returns text after a key that types or erases.
+func edit(text string, msg tea.KeyPressMsg) string {
+	switch msg.String() {
+	case "backspace":
+		if r := []rune(text); len(r) > 0 {
+			return string(r[:len(r)-1])
+		}
+		return text
+	case "ctrl+w":
+		kept := strings.TrimRight(text, " ")
+		return kept[:strings.LastIndex(kept, " ")+1]
+	case "ctrl+u":
+		return ""
+	}
+	return text + printable(msg.Text)
+}
+
+func printable(text string) string {
+	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
 			return ' '
 		}
 		return r
 	}, text)
-	if m.mode == filtering {
-		m.filter = m.input
-		m.keepSelection()
+}
+
+func (m *Model) themeKey(msg tea.KeyPressMsg) {
+	show := func(i int) {
+		m.theme = (i + len(themes)) % len(themes)
+		m.s = newStyles(themes[m.theme])
+	}
+	switch msg.String() {
+	case "up", "k", "shift+tab":
+		show(m.theme - 1)
+	case "down", "j", "tab", "c":
+		show(m.theme + 1)
+	case "enter":
+		m.mode = browsing
+		m.message = "theme: " + themes[m.theme].name
+		if err := m.saveTheme(themes[m.theme].name); err != nil {
+			m.message = "the theme was not saved: " + err.Error()
+		}
+	case "esc", "q", "ctrl+c":
+		m.mode = browsing
+		show(m.oldTheme)
 	}
 }
 
@@ -429,7 +471,7 @@ func (m *Model) setFocus(output bool) {
 // shownRun returns the run whose output is on screen, or nil when the right
 // pane shows something else.
 func (m *Model) shownRun() *runner.Run {
-	if m.showInfo || m.mode == confirmingRun || m.selected == "" {
+	if m.showInfo || m.mode == confirmingRun || m.mode == enteringArgs || m.selected == "" {
 		return nil
 	}
 	return m.runner.Get(m.selected)
@@ -477,8 +519,8 @@ func (m *Model) reload() {
 	}
 	m.file, m.stamps = file, stamps(file.Sources)
 	m.message = filepath.Base(file.Path) + " changed, reloaded"
-	if m.mode == confirmingRun { // the question was about the old recipe
-		m.mode, m.pending = browsing, nil
+	if m.mode == confirmingRun || m.mode == enteringArgs { // both are about the old file
+		m.mode, m.pending, m.form = browsing, nil, nil
 	}
 	m.keepSelection()
 	m.resize()

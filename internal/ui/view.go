@@ -13,32 +13,58 @@ import (
 	"github.com/jflorberg/lazymake/internal/runner"
 )
 
-// The sixteen basic colours follow the user's terminal theme.
-var (
-	accent  = lipgloss.NewStyle().Foreground(lipgloss.Color("6"))
-	bold    = lipgloss.NewStyle().Bold(true)
-	dim     = lipgloss.NewStyle().Faint(true)
-	green   = lipgloss.NewStyle().Foreground(lipgloss.Color("2"))
-	yellow  = lipgloss.NewStyle().Foreground(lipgloss.Color("3"))
-	red     = lipgloss.NewStyle().Foreground(lipgloss.Color("1"))
-	reverse = lipgloss.NewStyle().Reverse(true)
-)
-
 const (
 	footerHeight = 2
 	narrow       = 70 // below this width only one pane fits
 	minWidth     = 24
 	minHeight    = 8
+	headerFrom   = 20 // the header needs at least this many rows
 )
 
 func (m *Model) View() tea.View {
 	v := tea.NewView(m.screen())
 	v.AltScreen = true
+	v.BackgroundColor, v.ForegroundColor = m.s.background, m.s.text
 	v.WindowTitle = "lazymake: " + filepath.Base(m.runner.Dir)
 	return v
 }
 
 func (m *Model) single() bool { return m.zoom || m.width < narrow }
+
+// headerHeight is 0 when the window has better use for the rows.
+func (m *Model) headerHeight() int {
+	if m.zoom || m.height < headerFrom || m.width < logoWidth+2 {
+		return 0
+	}
+	return logoRows
+}
+
+// header is the logo, with facts about the project next to it.
+func (m *Model) header() []string {
+	facts := []string{
+		m.s.bold.Render(filepath.Base(m.runner.Dir)),
+		m.s.dim.Render(fmt.Sprintf("%s, %d targets", filepath.Base(m.file.Path), len(m.file.Targets))),
+		m.s.dim.Render("nothing running"),
+	}
+	if n := len(m.runner.Active()); n > 0 {
+		facts[2] = m.s.busy.Render(fmt.Sprintf("● %d running", n))
+	}
+	var out []string
+	for i, l := range m.s.logo {
+		out = append(out, fit(" "+l+"  "+facts[i], m.width))
+	}
+	return out
+}
+
+// sidePane reports whether the right pane is the one to show when only one
+// fits.
+func (m *Model) sidePane() bool {
+	switch m.mode {
+	case helping, confirmingRun, enteringArgs, choosingTheme:
+		return true
+	}
+	return m.outputFocus
+}
 
 // listWidth is the outer width of the target list.
 func (m *Model) listWidth() int {
@@ -70,7 +96,7 @@ func (m *Model) outputHeight() int {
 	if m.zoom {
 		return max(m.height-footerHeight-1, 1)
 	}
-	return max(m.height-footerHeight-2, 1)
+	return max(m.height-m.headerHeight()-footerHeight-2, 1)
 }
 
 func (m *Model) screen() string {
@@ -81,26 +107,29 @@ func (m *Model) screen() string {
 		return "The window is too small."
 	}
 
-	height := m.height - footerHeight
+	height := m.height - m.headerHeight() - footerHeight
 	title, status, lines := m.output()
 	var body []string
 	switch {
 	case m.zoom:
 		// No borders, so that text can be selected and copied.
-		body = append(body, fit(" "+bold.Render(title)+"  "+status, m.width))
+		body = append(body, fit(" "+m.s.bold.Render(title)+"  "+status, m.width))
 		for i := range height - 1 {
 			body = append(body, fit(at(lines, i), m.width))
 		}
-	case m.single() && (m.outputFocus || m.mode == helping || m.mode == confirmingRun):
-		body = box(title, status, lines, m.width, height, true)
+	case m.single() && m.sidePane():
+		body = m.box(title, status, lines, m.width, height, true)
 	case m.single():
 		body = m.listBox(height)
 	default:
 		w := m.listWidth()
-		right := box(title, status, lines, m.width-w, height, m.outputFocus)
+		right := m.box(title, status, lines, m.width-w, height, m.outputFocus)
 		for i, l := range m.listBox(height) {
 			body = append(body, l+right[i])
 		}
+	}
+	if m.headerHeight() > 0 {
+		body = append(m.header(), body...)
 	}
 	return strings.Join(append(body, m.footer()...), "\n")
 }
@@ -116,28 +145,28 @@ func (m *Model) listBox(height int) []string {
 			if len(lines) > 0 {
 				lines = append(lines, "")
 			}
-			lines = append(lines, accent.Render(section))
+			lines = append(lines, m.s.accent.Render(section))
 		}
 		icon, elapsed := " ", ""
 		if len(t.Dangers) > 0 {
-			icon = red.Render("!")
+			icon = m.s.bad.Render("!")
 		}
 		if run := m.runner.Get(t.Name); run != nil {
-			icon, elapsed = symbol(run), duration(run)
+			icon, elapsed = m.symbol(run), duration(run)
 		}
 		name := fit(t.Name, max(inner-3-len(elapsed), 1))
 		if t.Name == m.selected {
 			at = len(lines)
 			if m.outputFocus {
-				name = bold.Render(name)
+				name = m.s.bold.Render(name)
 			} else {
-				name = reverse.Render(name)
+				name = m.s.selected.Render(name)
 			}
 		}
-		lines = append(lines, icon+" "+name+" "+dim.Render(elapsed))
+		lines = append(lines, icon+" "+name+" "+m.s.dim.Render(elapsed))
 	}
 	if len(lines) == 0 {
-		lines = []string{dim.Render("no match")}
+		lines = []string{m.s.dim.Render("no match")}
 	}
 
 	// Keep the selection in view, along with the heading above it.
@@ -154,14 +183,19 @@ func (m *Model) listBox(height int) []string {
 	if m.filter != "" {
 		status = "/" + m.filter
 	}
-	return box("Targets", status, lines[m.listTop:], width, height, !m.outputFocus)
+	return m.box("Targets", status, lines[m.listTop:], width, height, !m.outputFocus)
 }
 
 // output returns what the right pane shows.
 func (m *Model) output() (title, status string, lines []string) {
 	width, height := m.outputWidth(), m.outputHeight()
-	if m.mode == helping {
+	switch m.mode {
+	case helping:
 		return "Keys", "", helpLines
+	case enteringArgs:
+		return "make " + m.form.target, "", m.formLines(width)
+	case choosingTheme:
+		return "Theme", "", m.themeLines()
 	}
 	run := m.shownRun()
 	if run == nil {
@@ -173,15 +207,15 @@ func (m *Model) output() (title, status string, lines []string) {
 	state, code := run.Status()
 	switch state {
 	case runner.Running:
-		status = yellow.Render("running")
+		status = m.s.busy.Render("running")
 	case runner.Stopping:
-		status = yellow.Render("stopping")
+		status = m.s.busy.Render("stopping")
 	case runner.OK:
-		status = green.Render("done")
+		status = m.s.good.Render("done")
 	case runner.Stopped:
-		status = dim.Render("stopped")
+		status = m.s.dim.Render("stopped")
 	case runner.Failed:
-		status = red.Render(fmt.Sprintf("failed (exit %d)", code))
+		status = m.s.bad.Render(fmt.Sprintf("failed (exit %d)", code))
 	}
 	status += " " + duration(run)
 
@@ -193,9 +227,23 @@ func (m *Model) output() (title, status string, lines []string) {
 	}
 	lines = run.Log.Render(width, top, height)
 	if total == 0 && !run.Active() {
-		lines = []string{dim.Render("no output")}
+		lines = []string{m.s.dim.Render("no output")}
 	}
 	return title, status, lines
+}
+
+func (m *Model) themeLines() []string {
+	var out []string
+	for i, t := range themes {
+		name := " " + fit(t.name, 14)
+		if i == m.theme {
+			name = m.s.selected.Render(name)
+		}
+		s := newStyles(t)
+		swatch := s.accent.Render("██") + s.good.Render("██") + s.busy.Render("██") + s.bad.Render("██")
+		out = append(out, name+"  "+swatch)
+	}
+	return append(out, "", m.s.dim.Render("Colours that programs print follow your terminal."))
 }
 
 // info describes the selected target: what it is for and what it runs.
@@ -217,22 +265,29 @@ func (m *Model) info(width int) []string {
 		out = append(out, "")
 	}
 	if len(t.Dangers) > 0 {
-		add(red, "Careful")
+		add(m.s.bad, "Careful")
 		for _, d := range t.Dangers {
 			add(plain, d.Target+" "+d.Why)
 			if d.Command != "" {
-				add(dim, "  "+d.Command)
+				add(m.s.dim, "  "+d.Command)
 			}
 		}
 		out = append(out, "")
 	}
+	if len(t.Params) > 0 {
+		add(m.s.accent, "Arguments (press a to fill in)")
+		for _, p := range t.Params {
+			add(plain, strings.TrimSpace(p.Name+"  "+p.Hint()))
+		}
+		out = append(out, "")
+	}
 	if len(t.Deps) > 0 {
-		add(accent, "Runs first")
+		add(m.s.accent, "Runs first")
 		add(plain, strings.Join(t.Deps, " "))
 		out = append(out, "")
 	}
 	if len(t.Recipe) > 0 {
-		add(accent, "Recipe")
+		add(m.s.accent, "Recipe")
 		for _, l := range t.Recipe {
 			add(plain, l)
 		}
@@ -242,55 +297,58 @@ func (m *Model) info(width int) []string {
 	if t.Name == m.file.Default {
 		where += "  (default target)"
 	}
-	add(dim, where)
+	add(m.s.dim, where)
 	return out
 }
 
 func (m *Model) footer() []string {
-	const hints = "enter run  a args  t terminal  x stop  r rerun  / filter  tab switch  v recipe  z zoom  ? help  q quit"
+	const hints = "enter run  a args  t terminal  x stop  r rerun  / filter  tab switch  c theme  ? help  q quit"
 	first, second := "", hints
 	switch m.mode {
 	case filtering:
-		first = accent.Render("Filter: ") + m.input + reverse.Render(" ")
+		first = m.s.accent.Render("Filter: ") + m.filter + m.s.selected.Render(" ")
 		second = "enter keep  esc clear"
 	case enteringArgs:
-		first = accent.Render("make "+m.selected+" ") + m.input + reverse.Render(" ")
-		second = "enter run  esc cancel    for example NAME=value or -j4"
+		first = m.s.busy.Render(m.message)
+		second = "enter run  tab next field  ctrl+t run in the terminal  esc cancel"
+	case choosingTheme:
+		first = "Theme: " + themes[m.theme].name
+		second = "up/down preview  enter save  esc cancel"
 	case confirmingRun:
 		if t := m.current(); t != nil && len(t.Dangers) > 0 {
 			d := t.Dangers[0]
-			first = red.Render(fmt.Sprintf("Run %s? %s %s.", t.Name, d.Target, d.Why))
+			first = m.s.bad.Render(fmt.Sprintf("Run %s? %s %s.", t.Name, d.Target, d.Why))
 			if d.Target == t.Name {
-				first = red.Render(fmt.Sprintf("Run %s? It %s.", t.Name, d.Why))
+				first = m.s.bad.Render(fmt.Sprintf("Run %s? It %s.", t.Name, d.Why))
 			}
 		}
 		second = "y yes  any other key no"
 	case confirmingQuit:
 		n := len(m.runner.Active())
-		first = yellow.Render(fmt.Sprintf("Stop %d running and quit?", n))
+		first = m.s.busy.Render(fmt.Sprintf("Stop %d running and quit?", n))
 		second = "y yes  any other key no"
 	case quitting:
-		first = yellow.Render(fmt.Sprintf("Stopping %d...", len(m.runner.Active())))
+		first = m.s.busy.Render(fmt.Sprintf("Stopping %d...", len(m.runner.Active())))
 		second = "x kill now"
 	case helping:
 		second = "any key closes"
 	default:
 		first = m.note()
 	}
-	return []string{fit(" "+first, m.width), fit(" "+dim.Render(second), m.width)}
+	return []string{fit(" "+first, m.width), fit(" "+m.s.dim.Render(second), m.width)}
 }
 
 // note is the line above the key hints: a message, or the selected target's
 // description.
 func (m *Model) note() string {
 	if m.message != "" {
-		return yellow.Render(m.message)
+		return m.s.busy.Render(m.message)
 	}
 	if run := m.shownRun(); run != nil {
 		if s, _ := run.Status(); s == runner.Failed {
 			tail := strings.ToLower(run.Log.Tail(20))
 			if strings.Contains(tail, "not a tty") || strings.Contains(tail, "not a terminal") {
-				return yellow.Render("This target needs a terminal: press t")
+				return m.s.busy.Render("This target needs a terminal: press t")
 			}
 		}
 	}
@@ -300,18 +358,18 @@ func (m *Model) note() string {
 	return ""
 }
 
-func symbol(run *runner.Run) string {
+func (m *Model) symbol(run *runner.Run) string {
 	switch s, _ := run.Status(); s {
 	case runner.Running:
-		return yellow.Render("●")
+		return m.s.busy.Render("●")
 	case runner.Stopping:
-		return yellow.Render("◌")
+		return m.s.busy.Render("◌")
 	case runner.OK:
-		return green.Render("✓")
+		return m.s.good.Render("✓")
 	case runner.Failed:
-		return red.Render("✗")
+		return m.s.bad.Render("✗")
 	default:
-		return dim.Render("■")
+		return m.s.dim.Render("■")
 	}
 }
 
@@ -342,17 +400,17 @@ func at(lines []string, i int) string {
 	return ""
 }
 
-func box(title, status string, lines []string, width, height int, focused bool) []string {
-	border := dim
+func (m *Model) box(title, status string, lines []string, width, height int, focused bool) []string {
+	border := m.s.dim
 	if focused {
-		border = accent
+		border = m.s.accent
 	}
 	if status != "" {
 		status = " " + ansi.Truncate(status, max(width/2, 1), "…") + " "
 	}
 	title = " " + ansi.Truncate(title, max(width-ansi.StringWidth(status)-6, 1), "…") + " "
 	gap := max(width-4-ansi.StringWidth(title)-ansi.StringWidth(status), 0)
-	out := []string{border.Render("╭─") + bold.Render(title) +
+	out := []string{border.Render("╭─") + m.s.bold.Render(title) +
 		border.Render(strings.Repeat("─", gap)) + status + border.Render("─╮")}
 	side := border.Render("│")
 	for i := range height - 2 {
@@ -363,7 +421,7 @@ func box(title, status string, lines []string, width, height int, focused bool) 
 
 var helpLines = strings.Split(strings.TrimSpace(`
 enter      run, or go to the output if it is running
-a          run with arguments, such as NAME=value
+a          fill in arguments and run
 t          run in the real terminal, for targets that ask for input
 x          stop; press again to kill
 r          run again with the same arguments
@@ -377,5 +435,6 @@ z          zoom the output, without borders for easy copying
 v          show the recipe instead of the output
 
 /          filter by name, section or description
+c          choose a colour theme
 .          also list targets that look like files
 q          quit; asks first if something is running`), "\n")

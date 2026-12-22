@@ -32,13 +32,14 @@ macOS and other Unix systems. Tested on macOS only so far.
 | Key | Does |
 |---|---|
 | `enter` | Run, or go to the output if it is running |
-| `a` | Run with arguments, such as `name=add_meals` |
+| `a` | Fill in arguments and run |
 | `t` | Run in the real terminal, for targets that ask for input |
 | `x` | Stop; press again to kill |
 | `r` | Run again with the same arguments |
 | `/` | Filter by name, section or description |
 | `tab` | Switch between the list and the output |
 | `v` / `z` | Show the recipe / zoom the output |
+| `c` | Choose a colour theme |
 | `.` | Also list targets that look like files |
 | `?` / `q` | All keys / quit |
 
@@ -60,6 +61,34 @@ help:
 ```
 
 Sections come from `##@ Title`, `# --- Title ---`, or a title between two lines of `# =====`.
+
+## Arguments
+
+`a` opens a form with a field for each variable the target can be given, so
+there is nothing to look up. They are found in the Makefile:
+
+```makefile
+migrate-new: ## Create a migration: make migrate-new name=add_meals
+	@[ -n "$(name)" ] || (echo "name is missing" && exit 1)
+
+token: ## Print an access token (user=anna|erik|sam)
+	@./token.sh $(or $(user),anna)
+```
+
+- Variables the recipe uses that nothing sets, or that are set with `?=`.
+- `NAME=value` in the description gives an example, and `NAME=a|b|c` a list to
+  step through with the left and right arrows.
+- When the recipe stops without a value, `enter` opens the form by itself.
+
+A last field takes anything else, such as `-j4`. What was filled in is
+remembered until lazymake is closed. It is not written to disk, since arguments
+can be secrets.
+
+## Themes
+
+`c` opens the list, moving through it previews, and `enter` saves the choice in
+`~/.config/lazymake/config.json` (or under `$XDG_CONFIG_HOME`). The first theme,
+Terminal, uses the terminal's own colours.
 
 ## Good to know
 

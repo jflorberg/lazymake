@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/jflorberg/lazymake/internal/config"
 	"github.com/jflorberg/lazymake/internal/makefile"
 	"github.com/jflorberg/lazymake/internal/runner"
 	"github.com/jflorberg/lazymake/internal/ui"
@@ -77,7 +78,19 @@ func run() error {
 
 	r := runner.New(*program, abs, args...)
 	defer r.StopAll() // however the interface ends, leave nothing running
-	p := tea.NewProgram(ui.New(file, r))
+	settings, err := config.Path()
+	if err != nil {
+		return err
+	}
+	conf, err := config.Load(settings)
+	if err != nil {
+		return err
+	}
+	saveTheme := func(name string) error {
+		conf.Theme = name
+		return config.Save(settings, conf)
+	}
+	p := tea.NewProgram(ui.New(file, r, conf.Theme, saveTheme))
 	hangup := make(chan os.Signal, 1)
 	signal.Notify(hangup, syscall.SIGHUP) // the terminal window was closed
 	go func() {

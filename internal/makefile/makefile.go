@@ -22,6 +22,7 @@ type Target struct {
 	Deps    []string
 	Recipe  []string // recipe lines as written, without the leading tab
 	Phony   bool
+	Params  []Param  // variables it can be given
 	Dangers []Danger // things it does, itself or through others, that can't be undone
 	File    string
 	Line    int
@@ -84,6 +85,9 @@ func Parse(dir, path string) (*File, error) {
 		phony:   map[string]bool{},
 		named:   map[string]string{},
 		help:    map[string]string{},
+
+		optional: map[string]string{},
+		scoped:   map[string]bool{},
 	}
 	p.vars["CURDIR"] = variable{value: dir, final: true}
 	p.vars["MAKE"] = variable{value: "make", final: true}
@@ -92,7 +96,6 @@ func Parse(dir, path string) (*File, error) {
 	}
 
 	f := &File{Path: path, Sources: p.sources}
-	defer p.findDangers() // descriptions, filled in below, matter too
 	for _, name := range p.order {
 		t := p.targets[name]
 		t.Phony = p.phony[name]
@@ -102,6 +105,11 @@ func Parse(dir, path string) (*File, error) {
 			t.Doc = p.help[name]
 		}
 		f.Targets = append(f.Targets, t)
+	}
+	// These need every description and variable in place.
+	p.findDangers()
+	for _, t := range f.Targets {
+		p.findParams(t)
 	}
 	if goal, ok := p.lookup(".DEFAULT_GOAL", 0); ok && goal != "" {
 		f.Default = goal
@@ -113,7 +121,8 @@ func Parse(dir, path string) (*File, error) {
 
 type variable struct {
 	value string
-	final bool // already expanded (:=)
+	raw   string // as written, with references
+	final bool   // value is already expanded (:=)
 }
 
 type parser struct {
@@ -125,14 +134,18 @@ type parser struct {
 	named   map[string]string // from "## target: text" comments
 	help    map[string]string // from "make target  text" lines in a help recipe
 	sources []string
+
+	optional map[string]string // variables set with ?=, and their defaults
+	scoped   map[string]bool   // variables set for some targets, or by define
 }
 
 var (
 	assignRE     = regexp.MustCompile(`^\s*((?:export|override|private)\s+)*([^\s:#=?+!]+)\s*(:{0,3}=|\?=|\+=|!=)\s*(.*)$`)
 	includeRE    = regexp.MustCompile(`^\s*[-s]?include\s+(.*)$`)
-	targetVarRE  = regexp.MustCompile(`^\s*((export|override|private)\s+)*[^\s:#=?+!]+\s*(:{0,3}=|\?=|\+=|!=)`)
+	targetVarRE  = regexp.MustCompile(`^\s*((export|override|private)\s+)*([^\s:#=?+!]+)\s*(:{0,3}=|\?=|\+=|!=)`)
 	directiveRE  = regexp.MustCompile(`^\s*(ifeq|ifneq|ifdef|ifndef|else|endif|export|unexport|undefine|vpath|load|-load)\b`)
 	defineRE     = regexp.MustCompile(`^\s*((export|override)\s+)*define\b`)
+	defineNameRE = regexp.MustCompile(`\bdefine\s+([^\s:=?+]+)`)
 	endefRE      = regexp.MustCompile(`^\s*endef\b`)
 	namedDocRE   = regexp.MustCompile(`^([A-Za-z0-9][\w./%-]*)\s*:\s+(.+)$`)
 	helpLineRE   = regexp.MustCompile(`\bmake\s+([A-Za-z0-9][\w.-]*)(?:\s{2,}|\s*\t\s*|\s+-\s)[\s-]*([^\s"'].*)$`)
@@ -227,6 +240,9 @@ func (p *parser) file(path string) error {
 		}
 
 		if defineRE.MatchString(line) {
+			if m := defineNameRE.FindStringSubmatch(line); m != nil {
+				p.scoped[m[1]] = true
+			}
 			for i+1 < len(lines) && !endefRE.MatchString(lines[i]) {
 				i++
 			}
@@ -255,7 +271,8 @@ func (p *parser) file(path string) error {
 			current, doc, note = nil, nil, nil
 			continue
 		}
-		if targetVarRE.MatchString(right) { // "target: VAR = value"
+		if m := targetVarRE.FindStringSubmatch(right); m != nil { // "target: VAR = value"
+			p.scoped[m[3]] = true
 			current = nil
 			continue
 		}
@@ -323,26 +340,31 @@ func (p *parser) include(args string) {
 
 func (p *parser) assign(name, op, value string) {
 	old, exists := p.vars[name]
+	raw := value
 	switch op {
 	case "?=":
-		if _, env := os.LookupEnv(name); exists || env {
+		if exists {
 			return
 		}
-		p.vars[name] = variable{value: value}
+		p.optional[name] = value
+		if _, env := os.LookupEnv(name); env {
+			return
+		}
+		p.vars[name] = variable{value: value, raw: raw}
 	case "+=":
 		if old.final {
 			value, _ = p.expand(value, 0)
 		}
-		p.vars[name] = variable{value: strings.TrimSpace(old.value + " " + value), final: old.final}
+		p.vars[name] = variable{value: strings.TrimSpace(old.value + " " + value), raw: old.raw + " " + raw, final: old.final}
 	case "!=":
-		p.vars[name] = variable{value: "$(shell " + value + ")"}
+		p.vars[name] = variable{value: "$(shell " + value + ")", raw: raw}
 	case "=":
-		p.vars[name] = variable{value: value}
+		p.vars[name] = variable{value: value, raw: raw}
 	default: // := and friends
 		if v, ok := p.expand(value, 0); ok {
-			p.vars[name] = variable{value: v, final: true}
+			p.vars[name] = variable{value: v, raw: raw, final: true}
 		} else {
-			p.vars[name] = variable{value: value}
+			p.vars[name] = variable{value: value, raw: raw}
 		}
 	}
 }
