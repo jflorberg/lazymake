@@ -23,6 +23,7 @@ const (
 	browsing mode = iota
 	filtering
 	enteringArgs
+	confirmingRun
 	confirmingQuit
 	quitting
 	helping
@@ -48,6 +49,8 @@ type Model struct {
 	infoTop     int
 	scrolls     map[string]scroll
 	args        map[string]string // last arguments typed per target
+
+	pending func() tea.Cmd // what to do once a dangerous run is confirmed
 
 	message string
 }
@@ -130,6 +133,15 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 	switch m.mode {
 	case filtering, enteringArgs:
 		return m.inputKey(msg)
+	case confirmingRun:
+		// Only y: enter is too easily pressed twice.
+		do := m.pending
+		m.mode, m.pending = browsing, nil
+		if msg.String() != "y" {
+			m.message = "not run"
+			return nil
+		}
+		return do()
 	case confirmingQuit:
 		if k := msg.String(); k == "y" || k == "enter" || k == "ctrl+c" || k == "q" {
 			m.mode = quitting
@@ -221,8 +233,11 @@ func (m *Model) act(key string) tea.Cmd {
 			m.setFocus(true)
 			return nil
 		}
-		m.args[target] = ""
-		m.start(target)
+		return m.confirm(func() tea.Cmd {
+			m.args[target] = ""
+			m.start(target)
+			return nil
+		})
 	case "a":
 		if active {
 			m.message = target + " is running; stop it with x first"
@@ -230,17 +245,19 @@ func (m *Model) act(key string) tea.Cmd {
 		}
 		m.mode, m.input = enteringArgs, m.args[target]
 	case "r":
-		if !active {
-			m.start(target)
-			return nil
-		}
-		if s, _ := run.Status(); s == runner.Running {
-			run.Stop()
-		}
-		return func() tea.Msg {
-			<-run.Done()
-			return restartMsg{target}
-		}
+		return m.confirm(func() tea.Cmd {
+			if run == nil {
+				m.start(target)
+				return nil
+			}
+			if s, _ := run.Status(); s == runner.Running {
+				run.Stop()
+			}
+			return func() tea.Msg {
+				<-run.Done()
+				return restartMsg{target}
+			}
+		})
 	case "x":
 		if !active {
 			m.message = target + " is not running"
@@ -257,10 +274,21 @@ func (m *Model) act(key string) tea.Cmd {
 			m.message = err.Error()
 			return nil
 		}
-		return tea.Exec(&foreground{cmd: m.runner.Command(target, args)}, func(err error) tea.Msg {
-			return ranMsg{target, err}
+		return m.confirm(func() tea.Cmd {
+			return tea.Exec(&foreground{cmd: m.runner.Command(target, args)}, func(err error) tea.Msg {
+				return ranMsg{target, err}
+			})
 		})
 	}
+	return nil
+}
+
+// confirm does it at once, or asks first when the selected target is dangerous.
+func (m *Model) confirm(do func() tea.Cmd) tea.Cmd {
+	if t := m.current(); t == nil || len(t.Dangers) == 0 {
+		return do()
+	}
+	m.mode, m.pending, m.infoTop = confirmingRun, do, 0
 	return nil
 }
 
@@ -281,8 +309,13 @@ func (m *Model) inputKey(msg tea.KeyPressMsg) tea.Cmd {
 	switch msg.String() {
 	case "enter":
 		if m.mode == enteringArgs {
-			m.args[m.selected] = m.input
-			m.start(m.selected)
+			target := m.selected
+			m.args[target] = m.input
+			m.mode = browsing
+			return m.confirm(func() tea.Cmd {
+				m.start(target)
+				return nil
+			})
 		}
 		m.mode = browsing
 	case "esc", "ctrl+c":
@@ -396,7 +429,7 @@ func (m *Model) setFocus(output bool) {
 // shownRun returns the run whose output is on screen, or nil when the right
 // pane shows something else.
 func (m *Model) shownRun() *runner.Run {
-	if m.showInfo || m.selected == "" {
+	if m.showInfo || m.mode == confirmingRun || m.selected == "" {
 		return nil
 	}
 	return m.runner.Get(m.selected)
@@ -444,6 +477,9 @@ func (m *Model) reload() {
 	}
 	m.file, m.stamps = file, stamps(file.Sources)
 	m.message = filepath.Base(file.Path) + " changed, reloaded"
+	if m.mode == confirmingRun { // the question was about the old recipe
+		m.mode, m.pending = browsing, nil
+	}
 	m.keepSelection()
 	m.resize()
 }

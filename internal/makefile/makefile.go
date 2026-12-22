@@ -22,6 +22,7 @@ type Target struct {
 	Deps    []string
 	Recipe  []string // recipe lines as written, without the leading tab
 	Phony   bool
+	Dangers []Danger // things it does, itself or through others, that can't be undone
 	File    string
 	Line    int
 }
@@ -91,6 +92,7 @@ func Parse(dir, path string) (*File, error) {
 	}
 
 	f := &File{Path: path, Sources: p.sources}
+	defer p.findDangers() // descriptions, filled in below, matter too
 	for _, name := range p.order {
 		t := p.targets[name]
 		t.Phony = p.phony[name]

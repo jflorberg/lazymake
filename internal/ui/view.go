@@ -91,7 +91,7 @@ func (m *Model) screen() string {
 		for i := range height - 1 {
 			body = append(body, fit(at(lines, i), m.width))
 		}
-	case m.single() && (m.outputFocus || m.mode == helping):
+	case m.single() && (m.outputFocus || m.mode == helping || m.mode == confirmingRun):
 		body = box(title, status, lines, m.width, height, true)
 	case m.single():
 		body = m.listBox(height)
@@ -119,6 +119,9 @@ func (m *Model) listBox(height int) []string {
 			lines = append(lines, accent.Render(section))
 		}
 		icon, elapsed := " ", ""
+		if len(t.Dangers) > 0 {
+			icon = red.Render("!")
+		}
 		if run := m.runner.Get(t.Name); run != nil {
 			icon, elapsed = symbol(run), duration(run)
 		}
@@ -213,6 +216,16 @@ func (m *Model) info(width int) []string {
 		add(plain, t.Doc)
 		out = append(out, "")
 	}
+	if len(t.Dangers) > 0 {
+		add(red, "Careful")
+		for _, d := range t.Dangers {
+			add(plain, d.Target+" "+d.Why)
+			if d.Command != "" {
+				add(dim, "  "+d.Command)
+			}
+		}
+		out = append(out, "")
+	}
 	if len(t.Deps) > 0 {
 		add(accent, "Runs first")
 		add(plain, strings.Join(t.Deps, " "))
@@ -243,6 +256,15 @@ func (m *Model) footer() []string {
 	case enteringArgs:
 		first = accent.Render("make "+m.selected+" ") + m.input + reverse.Render(" ")
 		second = "enter run  esc cancel    for example NAME=value or -j4"
+	case confirmingRun:
+		if t := m.current(); t != nil && len(t.Dangers) > 0 {
+			d := t.Dangers[0]
+			first = red.Render(fmt.Sprintf("Run %s? %s %s.", t.Name, d.Target, d.Why))
+			if d.Target == t.Name {
+				first = red.Render(fmt.Sprintf("Run %s? It %s.", t.Name, d.Why))
+			}
+		}
+		second = "y yes  any other key no"
 	case confirmingQuit:
 		n := len(m.runner.Active())
 		first = yellow.Render(fmt.Sprintf("Stop %d running and quit?", n))
@@ -345,6 +367,7 @@ a          run with arguments, such as NAME=value
 t          run in the real terminal, for targets that ask for input
 x          stop; press again to kill
 r          run again with the same arguments
+!          marks targets that can't be undone; they ask first
 
 up/down    move, or scroll when the output has focus
 tab        switch between the list and the output

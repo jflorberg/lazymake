@@ -30,6 +30,9 @@ long:
 tty:
 	@echo the input device is not a TTY; exit 1
 bin/app: x
+wipe:
+	@echo wiped "$(name)"; : git clean -fdx
+all-gone: wipe
 `
 
 func open(t *testing.T, width, height int) *Model {
@@ -249,4 +252,32 @@ func TestSplitArgs(t *testing.T) {
 	if _, err := splitArgs(`a="b`); err == nil {
 		t.Error("want an error for an open quote")
 	}
+}
+
+func TestDangerousTargetsAsk(t *testing.T) {
+	m := open(t, 100, 24)
+	press(m, "/", "w", "i", "p", "e", "enter")
+	if !strings.Contains(screen(m), "! wipe") {
+		t.Errorf("wipe should be marked:\n%s", screen(m))
+	}
+	for _, keys := range [][]string{{"enter", "enter"}, {"r", "n"}, {"t", "esc"}, {"a", "enter", "enter"}} {
+		press(m, keys[:len(keys)-1]...)
+		waitFor(t, m, "Run wipe? It deletes untracked files.")
+		if cmd := press(m, keys[len(keys)-1]); cmd != nil || m.runner.Get("wipe") != nil {
+			t.Fatalf("%v ran it", keys)
+		}
+	}
+	press(m, "a")
+	m.Update(tea.PasteMsg{Content: "name=data"})
+	press(m, "enter", "y")
+	waitFor(t, m, "wiped data")
+	first := m.runner.Get("wipe")
+	<-first.Done()
+	m.Update(press(m, "r", "y")())
+	if m.runner.Get("wipe") == first {
+		t.Error("r then y should run it again")
+	}
+
+	press(m, "/", "esc", "/", "g", "o", "n", "e", "enter", "enter")
+	waitFor(t, m, "Run all-gone? wipe deletes untracked files.")
 }

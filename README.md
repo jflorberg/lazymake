@@ -66,6 +66,12 @@ Sections come from `##@ Title`, `# --- Title ---`, or a title between two lines 
 - **Opening lazymake runs nothing.** The Makefile is read as text. Target names
   that come from `$(shell ...)` or other functions than `addprefix` and
   `addsuffix` are not listed, and neither are pattern rules (`%.o`).
+- **Targets that can't be undone ask first** and are marked `!` in the list. Only
+  `y` runs them. This covers deleted Docker volumes, `DROP DATABASE`,
+  `git reset --hard`, `terraform destroy` and the like, `rm -r` outside the
+  project, and descriptions with the word DESTRUCTIVE, also when another target
+  does it (`clean: reset`). `rm -rf bin` does not ask. It is a safety net, not a
+  guarantee: scripts and Makefiles in other directories are not looked into.
 - **Stopping stops everything the target started.** First SIGINT, then SIGTERM,
   then SIGKILL, for the whole process group. Quitting does the same.
 - **Servers a target leaves in the background keep running** after the target
