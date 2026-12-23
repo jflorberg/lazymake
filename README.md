@@ -19,6 +19,15 @@ A terminal UI for Makefiles: browse targets, run several at once, watch them liv
 ## Install
 
 ```sh
+brew install jflorberg/tap/lazymake
+```
+
+Use the full name: `brew install lazymake` is a different program with the same
+name. `brew upgrade` gets new versions.
+
+Without Homebrew:
+
+```sh
 curl -fsSL https://raw.githubusercontent.com/jflorberg/lazymake/main/install.sh | sh
 ```
 
@@ -27,8 +36,7 @@ This puts the latest [release](https://github.com/jflorberg/lazymake/releases) i
 lazymake, delete `~/.local/bin/lazymake`.
 
 With Go: `go install github.com/jflorberg/lazymake/cmd/lazymake@latest`. From a
-clone: `make install`. Note that `brew install lazymake` is a different program
-with the same name.
+clone: `make install`.
 
 Works on macOS and Linux; the tests pass on both. There is no native Windows
 version, since stopping a target and everything it started relies on Unix process
@@ -127,17 +135,17 @@ Terminal, uses the terminal's own colours.
 
 ## Releasing
 
-Push a version tag. GitHub Actions tests it and publishes the binaries:
+From an up-to-date `main`:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+make release VERSION=v0.2.0
 ```
 
-Or do the same from your own computer, with an up-to-date `main`:
+This tests, builds, publishes the release and updates the
+[Homebrew tap](https://github.com/jflorberg/homebrew-tap).
 
-```sh
-make release VERSION=v0.1.0
-```
+Pushing a version tag also works. GitHub Actions then does the same, except for
+the tap, which it has no access to. Run `make tap VERSION=v0.2.0` afterwards.
 
 ## License
 
