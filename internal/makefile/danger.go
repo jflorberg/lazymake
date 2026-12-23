@@ -161,12 +161,12 @@ func (p *parser) removes(command string) string {
 			full = filepath.Join(p.dir, path)
 		}
 		full = filepath.Clean(full)
-		if strings.HasPrefix(full, "/tmp/") {
-			continue
-		}
 		rel, err := filepath.Rel(p.dir, full)
 		switch {
 		case err != nil || rel == ".." || strings.HasPrefix(rel, "../"):
+			if filepath.IsAbs(path) && strings.HasPrefix(full, "/tmp/") {
+				continue // written out in full, so clearly meant as scratch space
+			}
 			return "deletes files outside the project"
 		case rel == "." || rel == "*":
 			return "deletes the whole project"

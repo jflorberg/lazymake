@@ -25,7 +25,9 @@ lazymake              # or: lazymake -C dir, lazymake -f other.mk
 lazymake -list        # just print the targets
 ```
 
-macOS and other Unix systems. Tested on macOS only so far.
+Works on macOS and Linux; the tests pass on both. There is no native Windows
+version, since stopping a target and everything it started relies on Unix process
+groups. On Windows, use it inside WSL.
 
 ## Keys
 
@@ -109,3 +111,7 @@ Terminal, uses the terminal's own colours.
   hanging. Use `t` for those.
 - The Makefile is read again when it changes. The last 10,000 lines or so of
   output are kept per target.
+
+## License
+
+[MIT](LICENSE)
