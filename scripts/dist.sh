@@ -25,10 +25,18 @@ mkdir -p dist
 	cat "$(go env GOROOT)/LICENSE"
 } >dist/THIRD_PARTY_LICENSES
 
+# Leave the name of whoever builds this, and macOS metadata, out of the archives.
+if tar --version | grep -q bsdtar; then
+	tar_options="--uid 0 --gid 0 --uname root --gname root --no-xattrs --no-mac-metadata"
+else
+	tar_options="--owner=root:0 --group=root:0"
+fi
+
 for platform in $platforms; do
 	os=${platform%/*} arch=${platform#*/}
 	GOOS=$os GOARCH=$arch go build -trimpath -ldflags "-s -w -X main.version=$version" -o dist/lazymake ./cmd/lazymake
-	tar -czf "dist/lazymake_${os}_${arch}.tar.gz" -C dist lazymake THIRD_PARTY_LICENSES -C .. LICENSE README.md
+	# shellcheck disable=SC2086 # the options are meant to be split
+	tar $tar_options -czf "dist/lazymake_${os}_${arch}.tar.gz" -C dist lazymake THIRD_PARTY_LICENSES -C .. LICENSE README.md
 done
 rm dist/lazymake dist/THIRD_PARTY_LICENSES
 

@@ -4,7 +4,7 @@ BIN     := bin/lazymake
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build run install dist test check clean
+.PHONY: build run install dist release test check clean
 
 ##@ Build
 build: ## Build bin/lazymake
@@ -18,6 +18,9 @@ install: ## Install lazymake into $(go env GOPATH)/bin
 
 dist: ## Build the release archives in dist/ (a pushed v* tag does this on GitHub)
 	scripts/dist.sh $(VERSION)
+
+release: ## Publish a release from this computer: make release VERSION=v0.1.0
+	scripts/release.sh $(VERSION)
 
 clean: ## Remove build output
 	rm -rf bin dist

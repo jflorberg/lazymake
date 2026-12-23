@@ -45,6 +45,9 @@ jobs:
           go-version-file: go.mod
           cache: false
       - run: make dist VERSION="$GITHUB_REF_NAME"
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+      - name: Publish, unless "make release" already has
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

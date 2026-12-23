@@ -133,6 +133,12 @@ Push a version tag. GitHub Actions tests it and publishes the binaries:
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
+Or do the same from your own computer, with an up-to-date `main`:
+
+```sh
+make release VERSION=v0.1.0
+```
+
 ## License
 
 [MIT](LICENSE)
