@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/lucasb-eyer/go-colorful"
 
+	"github.com/jflorberg/lazymake/internal/config"
 	"github.com/jflorberg/lazymake/internal/makefile"
 	"github.com/jflorberg/lazymake/internal/runner"
 )
@@ -28,6 +30,8 @@ greet: ## Say hello
 	@echo "hello $(name)"
 long:
 	@seq 1 300
+secret: ## Save a secret
+	@read -s x; echo "saved [$$x]"
 tty:
 	@echo the input device is not a TTY; exit 1
 bin/app: x
@@ -51,7 +55,7 @@ func open(t *testing.T, width, height int) *Model {
 	}
 	r := runner.New("make", dir)
 	t.Cleanup(r.StopAll)
-	m := New(file, r, "", func(string) error { return nil })
+	m := New(file, r, config.Config{}, func(func(*config.Config)) error { return nil })
 	m.Update(tea.WindowSizeMsg{Width: width, Height: height})
 	return m
 }
@@ -240,10 +244,43 @@ func TestScrolling(t *testing.T) {
 	}
 }
 
-func TestTerminalHint(t *testing.T) {
-	m := open(t, 100, 24)
+func TestTargetsThatAskRunInTheTerminal(t *testing.T) {
+	m := open(t, 100, 30)
+	press(m, "/", "s", "e", "c", "r", "e", "t", "enter")
+	waitFor(t, m, "It asks for input (read)")
+	if cmd := press(m, "enter"); cmd == nil || m.runner.Get("secret") != nil {
+		t.Fatal("enter should have run it in the terminal")
+	}
+	m.Update(ranMsg{"secret", front{nil, 3 * time.Second}})
+	waitFor(t, m, "✓ secret")
+	press(m, "b")
+	<-m.runner.Get("secret").Done()
+	waitFor(t, m, "saved []")
+}
+
+func TestAsksAfterTerminalError(t *testing.T) {
+	m := open(t, 100, 30)
+	const question = "tty needs a terminal."
 	press(m, "/", "t", "t", "y", "enter", "enter")
-	waitFor(t, m, "press t")
+	waitFor(t, m, question)
+	if cmd := press(m, "n"); cmd != nil || strings.Contains(screen(m), question) {
+		t.Error("no should put the question away")
+	}
+	press(m, "enter")
+	waitFor(t, m, question)
+	if cmd := press(m, "y"); cmd == nil || !m.remembered("tty") {
+		t.Error("yes should run it in the terminal and remember that")
+	}
+	m.Update(ranMsg{"tty", front{errors.New("exit status 2"), time.Second}})
+	waitFor(t, m, "✗ tty")
+	if cmd := press(m, "enter"); cmd == nil {
+		t.Error("enter should now use the terminal")
+	}
+	press(m, "b")
+	<-m.runner.Get("tty").Done()
+	if m.remembered("tty") {
+		t.Error("b should forget it")
+	}
 }
 
 func TestReload(t *testing.T) {
@@ -343,7 +380,12 @@ func TestHeader(t *testing.T) {
 func TestChooseTheme(t *testing.T) {
 	m := open(t, 100, 24)
 	var saved []string
-	m.saveTheme = func(name string) error { saved = append(saved, name); return nil }
+	m.save = func(change func(*config.Config)) error {
+		var c config.Config
+		change(&c)
+		saved = append(saved, c.Theme)
+		return nil
+	}
 	if m.View().BackgroundColor != nil {
 		t.Error("the first theme should leave the terminal's colours alone")
 	}
@@ -359,10 +401,10 @@ func TestChooseTheme(t *testing.T) {
 	if !reflect.DeepEqual(saved, []string{"Catppuccin"}) {
 		t.Errorf("saved %v", saved)
 	}
-	if m := New(m.file, m.runner, "catppuccin", nil); m.theme != 1 {
+	if m := New(m.file, m.runner, config.Config{Theme: "catppuccin"}, nil); m.theme != 1 {
 		t.Error("a saved theme should be used")
 	}
-	if m := New(m.file, m.runner, "gone", nil); m.theme != 0 {
+	if m := New(m.file, m.runner, config.Config{Theme: "gone"}, nil); m.theme != 0 {
 		t.Error("an unknown theme should give the first one")
 	}
 }

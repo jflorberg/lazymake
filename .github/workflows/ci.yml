@@ -13,10 +13,9 @@ permissions:
 
 jobs:
   test:
-    strategy:
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    # Only Linux: GitHub often has no Mac free within its time limit, and the
+    # run then fails without having started. "make release" tests on a Mac.
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

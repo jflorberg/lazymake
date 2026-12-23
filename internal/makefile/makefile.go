@@ -23,6 +23,7 @@ type Target struct {
 	Recipe  []string // recipe lines as written, without the leading tab
 	Phony   bool
 	Params  []Param  // variables it can be given
+	Input   string   // what in it asks for input, such as "read"; empty when nothing does
 	Dangers []Danger // things it does, itself or through others, that can't be undone
 	File    string
 	Line    int
@@ -54,7 +55,7 @@ type File struct {
 	Path    string
 	Targets []*Target
 	Default string   // target that a plain "make" runs
-	Sources []string // every file read, the Makefile first
+	Sources []string // every file read, the Makefile first, and scripts last
 }
 
 // Find returns the name of the Makefile make would use in dir.
@@ -108,6 +109,7 @@ func Parse(dir, path string) (*File, error) {
 	}
 	// These need every description and variable in place.
 	p.findDangers()
+	f.Sources = append(f.Sources, p.findInput()...)
 	for _, t := range f.Targets {
 		p.findParams(t)
 	}
