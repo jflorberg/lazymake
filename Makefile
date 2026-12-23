@@ -4,7 +4,7 @@ BIN     := bin/lazymake
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
-.PHONY: build run install test check clean
+.PHONY: build run install dist test check clean
 
 ##@ Build
 build: ## Build bin/lazymake
@@ -16,8 +16,11 @@ run: build ## Build and open lazymake on this Makefile
 install: ## Install lazymake into $(go env GOPATH)/bin
 	go install -ldflags "$(LDFLAGS)" ./cmd/lazymake
 
+dist: ## Build the release archives in dist/ (a pushed v* tag does this on GitHub)
+	scripts/dist.sh $(VERSION)
+
 clean: ## Remove build output
-	rm -rf bin
+	rm -rf bin dist
 
 ##@ Quality
 test: ## Run all tests with the race detector

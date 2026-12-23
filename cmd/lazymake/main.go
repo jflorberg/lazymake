@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"syscall"
 
 	tea "charm.land/bubbletea/v2"
@@ -19,7 +20,19 @@ import (
 	"github.com/jflorberg/lazymake/internal/ui"
 )
 
-var version = "dev"
+// version is set when building with make.
+var version = ""
+
+// versionName falls back on what "go install ...@v1.2.3" records.
+func versionName() string {
+	if version != "" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -36,7 +49,7 @@ func run() error {
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
-		fmt.Println("lazymake", version)
+		fmt.Println("lazymake", versionName())
 		return nil
 	}
 	if flag.NArg() > 0 {
