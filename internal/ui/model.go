@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/jflorberg/lazymake/internal/config"
 	"github.com/jflorberg/lazymake/internal/makefile"
 	"github.com/jflorberg/lazymake/internal/runner"
 	"github.com/jflorberg/lazymake/internal/vt"
@@ -54,10 +56,14 @@ type Model struct {
 
 	pending func() tea.Cmd // what to do once a dangerous run is confirmed
 
-	s         styles
-	theme     int // position in themes
-	oldTheme  int // what to go back to when choosing is cancelled
-	saveTheme func(name string) error
+	s        styles
+	theme    int // position in themes
+	oldTheme int // what to go back to when choosing is cancelled
+	conf     config.Config
+	save     func(change func(*config.Config)) error
+
+	fronts   map[string]front       // latest run in the terminal, when nothing ran after it
+	declined map[string]*runner.Run // failed runs whose question was answered with no
 
 	message string
 }
@@ -76,19 +82,26 @@ type (
 	restartMsg struct{ target string }
 	ranMsg     struct {
 		target string
-		err    error
+		front  front
 	}
 )
 
-// New returns the model for a parsed Makefile. An unknown theme gives the
-// first one. saveTheme is called when the user has chosen another.
-func New(file *makefile.File, r *runner.Runner, themeName string, saveTheme func(name string) error) *Model {
+// front is the result of a run in the terminal.
+type front struct {
+	err  error
+	took time.Duration
+}
+
+// New returns the model for a parsed Makefile. An unknown theme in the
+// settings gives the first one. save is called with changes to keep.
+func New(file *makefile.File, r *runner.Runner, conf config.Config, save func(change func(*config.Config)) error) *Model {
 	m := &Model{
 		file: file, runner: r, stamps: stamps(file.Sources),
 		scrolls: map[string]scroll{}, last: map[string][]string{},
-		values: map[string]map[string]string{}, saveTheme: saveTheme,
+		values: map[string]map[string]string{}, conf: conf, save: save,
+		fronts: map[string]front{}, declined: map[string]*runner.Run{},
 	}
-	m.theme, _ = findTheme(themeName)
+	m.theme, _ = findTheme(conf.Theme)
 	m.s = newStyles(themes[m.theme])
 	m.keepSelection()
 	return m
@@ -125,9 +138,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case restartMsg:
 		m.start(msg.target)
 	case ranMsg:
+		m.fronts[msg.target] = msg.front
 		m.message = msg.target + " finished"
-		if msg.err != nil {
-			m.message = fmt.Sprintf("%s: %v", msg.target, msg.err)
+		if msg.front.err != nil {
+			m.message = fmt.Sprintf("%s: %v", msg.target, msg.front.err)
 		}
 	case tea.PasteMsg:
 		switch m.mode {
@@ -234,8 +248,12 @@ func (m *Model) key(msg tea.KeyPressMsg) tea.Cmd {
 			m.filter = ""
 			m.keepSelection()
 		}
-	case "enter", "a", "r", "t", "x":
+	case "enter", "a", "b", "r", "t", "x":
 		return m.act(msg.String())
+	case "y", "n":
+		if m.asksForTerminal() {
+			return m.answer(msg.String() == "y")
+		}
 	}
 	return nil
 }
@@ -261,8 +279,8 @@ func (m *Model) act(key string) tea.Cmd {
 			m.message = name + " is needed"
 			return nil
 		}
-		return m.launch(target, nil, false)
-	case "a", "t":
+		return m.launch(target, nil, m.needsTerminal(t))
+	case "a", "b", "t":
 		if active {
 			m.message = target + " is running; stop it with x first"
 			return nil
@@ -273,13 +291,21 @@ func (m *Model) act(key string) tea.Cmd {
 		}
 		if name := missing(t, m.last[target]); name != "" {
 			m.openForm()
-			m.message = name + " is needed; ctrl+t runs in the terminal"
+			m.message = name + " is needed"
 			return nil
+		}
+		if key == "b" {
+			if m.remembered(target) { // the way to undo a yes
+				if err := m.remember(target, false); err != nil {
+					m.message = "not saved: " + err.Error()
+				}
+			}
+			return m.launch(target, m.last[target], false)
 		}
 		return m.launch(target, m.last[target], true)
 	case "r":
 		if !active {
-			return m.launch(target, m.last[target], false)
+			return m.launch(target, m.last[target], m.needsTerminal(t))
 		}
 		return m.confirm(func() tea.Cmd {
 			if s, _ := run.Status(); s == runner.Running {
@@ -308,10 +334,64 @@ func (m *Model) launch(target string, args []string, terminal bool) tea.Cmd {
 			m.start(target)
 			return nil
 		}
-		return tea.Exec(&foreground{cmd: m.runner.Command(target, args)}, func(err error) tea.Msg {
-			return ranMsg{target, err}
+		f := &foreground{cmd: m.runner.Command(target, args)}
+		return tea.Exec(f, func(err error) tea.Msg {
+			return ranMsg{target, front{err, f.took}}
 		})
 	})
+}
+
+// needsTerminal reports whether a target should be run in the terminal: it
+// asks for input, or the user has said so before.
+func (m *Model) needsTerminal(t *makefile.Target) bool {
+	return t.Input != "" || m.remembered(t.Name)
+}
+
+func (m *Model) remembered(target string) bool {
+	return slices.Contains(m.conf.Terminal[m.file.Path], target)
+}
+
+func (m *Model) remember(target string, on bool) error {
+	return m.keep(func(c *config.Config) { c.SetTerminal(m.file.Path, target, on) })
+}
+
+// keep changes the settings, here and on disk.
+func (m *Model) keep(change func(*config.Config)) error {
+	change(&m.conf)
+	return m.save(change)
+}
+
+var terminalErrors = []string{
+	"not a tty", "not a terminal", "a terminal is required", "requires a terminal", "requires a tty",
+	"no tty present", "/dev/tty", "inappropriate ioctl", "eof when reading a line",
+}
+
+// asksForTerminal reports whether the run on screen failed because it had no
+// terminal, and the user hasn't said what to do about it. It is a question
+// rather than an automatic new run: the target may have done something before
+// it stopped.
+func (m *Model) asksForTerminal() bool {
+	run := m.shownRun()
+	if m.mode != browsing || run == nil || m.declined[m.selected] == run {
+		return false
+	}
+	if s, _ := run.Status(); s != runner.Failed {
+		return false
+	}
+	tail := strings.ToLower(run.Log.Tail(20))
+	return slices.ContainsFunc(terminalErrors, func(e string) bool { return strings.Contains(tail, e) })
+}
+
+func (m *Model) answer(yes bool) tea.Cmd {
+	target := m.selected
+	if !yes {
+		m.declined[target] = m.runner.Get(target)
+		return nil
+	}
+	if err := m.remember(target, true); err != nil {
+		m.message = "not saved: " + err.Error()
+	}
+	return m.launch(target, m.last[target], true)
 }
 
 // confirm does it at once, or asks first when the selected target is dangerous.
@@ -329,6 +409,7 @@ func (m *Model) start(target string) {
 		return
 	}
 	delete(m.scrolls, target)
+	delete(m.fronts, target)
 	m.showInfo = false
 }
 
@@ -392,7 +473,7 @@ func (m *Model) themeKey(msg tea.KeyPressMsg) {
 	case "enter":
 		m.mode = browsing
 		m.message = "theme: " + themes[m.theme].name
-		if err := m.saveTheme(themes[m.theme].name); err != nil {
+		if err := m.keep(func(c *config.Config) { c.Theme = themes[m.theme].name }); err != nil {
 			m.message = "the theme was not saved: " + err.Error()
 		}
 	case "esc", "q", "ctrl+c":
@@ -472,6 +553,9 @@ func (m *Model) setFocus(output bool) {
 // pane shows something else.
 func (m *Model) shownRun() *runner.Run {
 	if m.showInfo || m.mode == confirmingRun || m.mode == enteringArgs || m.selected == "" {
+		return nil
+	}
+	if _, ok := m.fronts[m.selected]; ok { // its output was in the terminal
 		return nil
 	}
 	return m.runner.Get(m.selected)

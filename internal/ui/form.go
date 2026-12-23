@@ -83,7 +83,8 @@ func (m *Model) formKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		m.values[f.target] = values
 		m.mode, m.form = browsing, nil
-		return m.launch(f.target, args, msg.String() == "ctrl+t")
+		t := m.current()
+		return m.launch(f.target, args, msg.String() == "ctrl+t" || t != nil && m.needsTerminal(t))
 	default:
 		x.value = edit(x.value, msg)
 	}

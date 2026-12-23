@@ -99,11 +99,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	saveTheme := func(name string) error {
-		conf.Theme = name
-		return config.Save(settings, conf)
-	}
-	p := tea.NewProgram(ui.New(file, r, conf.Theme, saveTheme))
+	save := func(change func(*config.Config)) error { return config.Update(settings, change) }
+	p := tea.NewProgram(ui.New(file, r, conf, save))
 	hangup := make(chan os.Signal, 1)
 	signal.Notify(hangup, syscall.SIGHUP) // the terminal window was closed
 	go func() {

@@ -154,6 +154,12 @@ func (m *Model) listBox(height int) []string {
 		if run := m.runner.Get(t.Name); run != nil {
 			icon, elapsed = m.symbol(run), duration(run)
 		}
+		if f, ok := m.fronts[t.Name]; ok {
+			icon, elapsed = m.s.good.Render("✓"), short(f.took, true)
+			if f.err != nil {
+				icon = m.s.bad.Render("✗")
+			}
+		}
 		name := fit(t.Name, max(inner-3-len(elapsed), 1))
 		if t.Name == m.selected {
 			at = len(lines)
@@ -274,6 +280,15 @@ func (m *Model) info(width int) []string {
 		}
 		out = append(out, "")
 	}
+	if m.needsTerminal(t) {
+		why := "It asks for input (" + t.Input + ")."
+		if t.Input == "" {
+			why = "You chose this earlier."
+		}
+		add(m.s.accent, "Runs in the terminal")
+		add(plain, why+" With b it runs in the background, where questions get an empty answer.")
+		out = append(out, "")
+	}
 	if len(t.Params) > 0 {
 		add(m.s.accent, "Arguments (press a to fill in)")
 		for _, p := range t.Params {
@@ -344,13 +359,8 @@ func (m *Model) note() string {
 	if m.message != "" {
 		return m.s.busy.Render(m.message)
 	}
-	if run := m.shownRun(); run != nil {
-		if s, _ := run.Status(); s == runner.Failed {
-			tail := strings.ToLower(run.Log.Tail(20))
-			if strings.Contains(tail, "not a tty") || strings.Contains(tail, "not a terminal") {
-				return m.s.busy.Render("This target needs a terminal: press t")
-			}
-		}
+	if m.asksForTerminal() {
+		return m.s.busy.Render(m.selected + " needs a terminal. Run it there, now and from now on? y/n")
 	}
 	if t := m.current(); t != nil {
 		return t.Summary()
@@ -374,9 +384,12 @@ func (m *Model) symbol(run *runner.Run) string {
 }
 
 func duration(run *runner.Run) string {
-	d := run.Elapsed()
+	return short(run.Elapsed(), !run.Active())
+}
+
+func short(d time.Duration, over bool) string {
 	switch {
-	case d < 10*time.Second && !run.Active():
+	case d < 10*time.Second && over:
 		return fmt.Sprintf("%.1fs", d.Seconds())
 	case d < time.Minute:
 		return fmt.Sprintf("%ds", int(d.Seconds()))
@@ -422,7 +435,9 @@ func (m *Model) box(title, status string, lines []string, width, height int, foc
 var helpLines = strings.Split(strings.TrimSpace(`
 enter      run, or go to the output if it is running
 a          fill in arguments and run
-t          run in the real terminal, for targets that ask for input
+t          run in the real terminal; enter does so by itself for targets
+           that ask for input
+b          run in the background even so
 x          stop; press again to kill
 r          run again with the same arguments
 !          marks targets that can't be undone; they ask first

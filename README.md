@@ -56,7 +56,8 @@ lazymake -list        # just print the targets
 |---|---|
 | `enter` | Run, or go to the output if it is running |
 | `a` | Fill in arguments and run |
-| `t` | Run in the real terminal, for targets that ask for input |
+| `t` | Run in the real terminal |
+| `b` | Run in the background, also when `enter` would use the terminal |
 | `x` | Stop; press again to kill |
 | `r` | Run again with the same arguments |
 | `/` | Filter by name, section or description |
@@ -107,6 +108,23 @@ A last field takes anything else, such as `-j4`. What was filled in is
 remembered until lazymake is closed. It is not written to disk, since arguments
 can be secrets.
 
+## Targets that ask for input
+
+Some targets ask for a password or a yes, or open something like `psql`.
+`enter` runs those in your own terminal, and lazymake comes back when they are
+done. It never sees what you type. Other targets keep running meanwhile.
+
+- lazymake finds them by reading the recipe, and the shell and Python scripts
+  it runs, for things like `read`, `docker exec -it` and `getpass()`. For a
+  script with subcommands, only the one the target uses counts.
+- When it misses one and the run fails for lack of a terminal, it asks whether
+  to run it there. A yes is remembered for that target, and `b` undoes it.
+- If a target asks and lazymake didn't notice, use `t`. Without a terminal, a
+  script may carry on with an empty answer.
+
+Don't put secrets in the argument form: arguments are visible in the process
+list.
+
 ## Themes
 
 `c` opens the list, moving through it previews, and `enter` saves the choice in
@@ -128,8 +146,7 @@ Terminal, uses the terminal's own colours.
   then SIGKILL, for the whole process group. Quitting does the same.
 - **Servers a target leaves in the background keep running** after the target
   has finished, as they do in a shell. lazymake does not stop those.
-- **Background runs get no input,** so a prompt fails at once instead of
-  hanging. Use `t` for those.
+- **Background runs get no input.** See the section above on targets that ask.
 - The Makefile is read again when it changes. The last 10,000 lines or so of
   output are kept per target.
 
