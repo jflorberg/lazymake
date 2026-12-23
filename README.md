@@ -161,8 +161,9 @@ make release VERSION=v0.2.0
 This tests, builds, publishes the release and updates the
 [Homebrew tap](https://github.com/jflorberg/homebrew-tap).
 
-Pushing a version tag also works. GitHub Actions then does the same, except for
-the tap, which it has no access to. Run `make tap VERSION=v0.2.0` afterwards.
+Pushing a version tag also works. GitHub Actions then does the same, with two
+differences: it tests on Linux only, and it has no access to the tap, so run
+`make tap VERSION=v0.2.0` afterwards.
 
 ## License
 
