@@ -16,18 +16,31 @@ A terminal UI for Makefiles: browse targets, run several at once, watch them liv
  enter run  a args  t terminal  x stop  r rerun  / filter  tab switch  ? help
 ```
 
-## Install and run
+## Install
 
 ```sh
-make install          # puts lazymake in $(go env GOPATH)/bin
-cd some/project
-lazymake              # or: lazymake -C dir, lazymake -f other.mk
-lazymake -list        # just print the targets
+curl -fsSL https://raw.githubusercontent.com/jflorberg/lazymake/main/install.sh | sh
 ```
+
+This puts the latest [release](https://github.com/jflorberg/lazymake/releases) in
+`~/.local/bin`, after checking its checksum. Run it again to update. To remove
+lazymake, delete `~/.local/bin/lazymake`.
+
+With Go: `go install github.com/jflorberg/lazymake/cmd/lazymake@latest`. From a
+clone: `make install`. Note that `brew install lazymake` is a different program
+with the same name.
 
 Works on macOS and Linux; the tests pass on both. There is no native Windows
 version, since stopping a target and everything it started relies on Unix process
 groups. On Windows, use it inside WSL.
+
+## Run
+
+```sh
+cd some/project
+lazymake              # or: lazymake -C dir, lazymake -f other.mk
+lazymake -list        # just print the targets
+```
 
 ## Keys
 
@@ -111,6 +124,20 @@ Terminal, uses the terminal's own colours.
   hanging. Use `t` for those.
 - The Makefile is read again when it changes. The last 10,000 lines or so of
   output are kept per target.
+
+## Releasing
+
+Push a version tag. GitHub Actions tests it and publishes the binaries:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Or do the same from your own computer, with an up-to-date `main`:
+
+```sh
+make release VERSION=v0.1.0
+```
 
 ## License
 

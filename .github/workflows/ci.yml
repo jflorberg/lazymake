@@ -1,0 +1,53 @@
+# Tests every pull request and main. A pushed version tag, such as v0.1.0,
+# is tested the same way and then published as a release.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make check
+      - name: Build the archives and install from them
+        run: |
+          make dist VERSION=v0.0.0-test
+          mkdir -p site/latest && mv dist site/latest/download
+          LAZYMAKE_URL="file://$PWD/site" LAZYMAKE_DIR="$PWD/installed" ./install.sh
+          test "$(installed/lazymake -version)" = "lazymake v0.0.0-test"
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make dist VERSION="$GITHUB_REF_NAME"
+      - name: Publish, unless "make release" already has
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
