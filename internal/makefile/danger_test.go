@@ -1,6 +1,8 @@
 package makefile
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -51,6 +53,29 @@ func TestDangerousCommands(t *testing.T) {
 		}
 		if strings.Join(got, ", ") != want {
 			t.Errorf("%s: got %q, want %q", recipe, got, want)
+		}
+	}
+}
+
+// A project can itself live in /tmp, which must not turn the checks off.
+func TestDangerInTmp(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "lazymake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "Makefile")
+	text := "a:\n\trm -rf .git\nb:\n\trm -rf $(CURDIR)\nc:\n\trm -rf ../other\nd:\n\trm -rf /tmp/../etc\nok:\n\trm -rf bin /tmp/x\n"
+	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Parse(dir, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range f.Targets {
+		if got, want := len(x.Dangers) > 0, x.Name != "ok"; got != want {
+			t.Errorf("%s: dangerous %v, want %v", x.Name, got, want)
 		}
 	}
 }
