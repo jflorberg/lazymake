@@ -27,3 +27,4 @@ scripts/dist.sh "$version"
 gh release create "$version" dist/lazymake_*.tar.gz dist/checksums.txt \
 	--target "$commit" --title "$version" --generate-notes
 git fetch --quiet --tags origin
+scripts/tap.sh "$version" || fail "$version is published, but not in the Homebrew tap; try: make tap VERSION=$version"
